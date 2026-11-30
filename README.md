@@ -310,10 +310,10 @@ over the same row groups and the same bytes. Only the cost of working it
 out changes.
 
 `tools/make_parquet_index.py` writes one. `tools/s2_build.py` calls it the
-moment a part has passed its gpio check. An index therefore never describes
-older bytes than its own, and no publishing step has to remember it. A year
-item advertises whichever indexes exist, one asset per index, bound to the
-data asset it indexes:
+moment a part has passed its gpio check. That timing keeps every index as
+current as the bytes it describes, and spares each publishing step from
+remembering it. Year items advertise whichever indexes exist, one asset per
+index, bound to the data asset it indexes:
 
 ```json
 "data-index": {
@@ -335,11 +335,11 @@ The format is `cng-pqidx/1.0`, a **draft** in another repository
 settled. Two consequences are worth knowing. First, the document states the
 part's byte length and `Last-Modified`. A client that meets a stale index
 spots it in headers it already receives, and falls back to the footer. Each
-part therefore uploads before its own index, never after. Second, the
-explorer still reads its own `<stem>.idx.json` search sidecar
-(`tools/make_search_sidecar.mjs`), and this pipeline still writes one.
-Neither layout can share bytes with the other. This transition therefore
-takes two filenames rather than one changed one.
+part uploads before its own index, never after. Second, the explorer still
+reads its own `<stem>.idx.json` search sidecar
+(`tools/make_search_sidecar.mjs`), and this pipeline still writes one. Each
+layout needs its own bytes. This transition takes two filenames rather than
+one changed one.
 
 ### Credentials
 
