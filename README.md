@@ -291,24 +291,28 @@ cluster backfilled Collection 1.
 
 ### Footer indexes
 
-A year part carries a large footer. The 2025 Collection 1 part is 6.31 GB
-with a 7,915,056-byte footer: 825 row groups across 61 leaf columns of
-thrift. A client that wants nine of those columns reads the whole footer
-first, in three sequential requests. Nothing overlaps those three.
+A year part comes with a large footer. The 2025 Collection 1 part measures
+6.31 GB, and its footer 7,915,056 bytes across 825 row groups and 61 leaf
+columns of thrift. A client that wants nine of those columns must read that
+whole footer first, in three requests it can only make one after another.
 
-So each part gets a `<stem>.pqidx.json` beside it. That document holds the
-slice of the footer such a client needs. It names the pruned schema. It
-gives every covered column chunk's byte range per row group. It carries the
-per-row-group statistics a client prunes by, and the geometry column's
-per-row-group bounding box. **Measured on the 2025 part:** 481,314 bytes
-against 7,915,056, in one request rather than three. A client reaches the
-same answer either way, over the same row groups and the same bytes. Only
-the cost of working it out changes.
+So each part gets a `<stem>.pqidx.json` beside it. That document covers
+the slice of the footer such a client needs:
+
+- a pruned schema
+- each covered column chunk's byte range per row group
+- the per-row-group statistics a client prunes by
+- the geometry column's per-row-group bounding box
+
+**Measured on the 2025 part:** 481,314 bytes against 7,915,056, in one
+request rather than three. A client reaches the same answer either way,
+over the same row groups and the same bytes. Only the cost of working it
+out changes.
 
 `tools/make_parquet_index.py` writes one. `tools/s2_build.py` calls it the
-moment a part has passed its gpio check, so an index never describes older
-bytes than its own, and no publishing step has to remember it. Each year
-item then advertises the indexes that exist, each as an asset bound to the
+moment a part has passed its gpio check. An index therefore never describes
+older bytes than its own, and no publishing step has to remember it. A year
+item advertises whichever indexes exist, one asset per index, bound to the
 data asset it indexes:
 
 ```json
@@ -322,9 +326,9 @@ data asset it indexes:
 ```
 
 `index_columns` in [`tools/s2_collections.py`](tools/s2_collections.py)
-names the covered columns. Nine of them serve a generic imagery search over
-the published parquet. Three more serve this repo's own explorer, so one
-file can answer both readers.
+specifies the covered columns. Nine of them serve a generic imagery search
+over the published parquet. Three more serve this repo's own explorer. One
+file can then answer both readers.
 
 The format is `cng-pqidx/1.0`, a **draft** in another repository
 (`cholmes/cng-map-widgets`, `spec-draft/parquet-sidecar.md`), and it is not
@@ -333,9 +337,9 @@ part's byte length and `Last-Modified`. A client that meets a stale index
 spots it in headers it already receives, and falls back to the footer. Each
 part therefore uploads before its own index, never after. Second, the
 explorer still reads its own `<stem>.idx.json` search sidecar
-(`tools/make_search_sidecar.mjs`), and this pipeline still writes one. The
-two layouts cannot share bytes, so the transition takes two filenames
-rather than one changed one.
+(`tools/make_search_sidecar.mjs`), and this pipeline still writes one.
+Neither layout can share bytes with the other. This transition therefore
+takes two filenames rather than one changed one.
 
 ### Credentials
 
