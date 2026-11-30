@@ -310,10 +310,10 @@ over the same row groups and the same bytes. Only the cost of working it
 out changes.
 
 `tools/make_parquet_index.py` writes one. `tools/s2_build.py` calls it the
-moment a part has passed its gpio check. That timing keeps every index as
-current as the bytes it describes, and spares each publishing step from
-remembering it. Year items advertise whichever indexes exist, one asset per
-index, bound to the data asset it indexes:
+moment a part has passed its gpio check. That timing writes each index from
+the bytes it describes, and spares every publishing step from remembering
+it. Year items advertise whichever indexes exist, one asset per index,
+bound to the data asset it indexes:
 
 ```json
 "data-index": {
