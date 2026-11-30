@@ -119,6 +119,7 @@ def index_name(part_name: str) -> str:
     """`items.pqidx.json` for `items.parquet`."""
     return part_name[:-len(".parquet")] + INDEX_SUFFIX
 
+
 # Source Cooperative's CDN answers 403 to the default Python-urllib agent, so
 # every request here names itself. Without this a HEAD looks like a missing
 # file rather than a rejected client.
