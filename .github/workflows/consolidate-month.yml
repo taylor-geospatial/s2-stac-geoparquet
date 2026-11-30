@@ -247,7 +247,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: consolidated-${{ matrix.year }}-${{ matrix.part }}
-          path: staging/publish/sentinel-2-l2a/year=${{ matrix.year }}/${{ matrix.part }}.parquet
+          # The part AND the footer index s2_build wrote beside it
+          # (tools/make_parquet_index.py), because this artifact is the whole
+          # hand-off to finalize. A part that travelled without its index
+          # would be published with none, and every client would then read
+          # the year's 7.9 MB footer instead of a 0.5 MB document.
+          path: |
+            staging/publish/sentinel-2-l2a/year=${{ matrix.year }}/${{ matrix.part }}.parquet
+            staging/publish/sentinel-2-l2a/year=${{ matrix.year }}/${{ matrix.part }}.pqidx.json
           retention-days: 3
           if-no-files-found: error
           # zstd-18 parquet does not compress again; gzip would cost
@@ -320,6 +327,20 @@ jobs:
                   if not src.is_file():
                       raise SystemExit(f"{src} is missing from its artifact")
                   src.rename(year_dir / f"{p}.parquet")
+                  # The part's footer index travels with it. Missing is not
+                  # fatal -- an index is derived data and a part with none
+                  # is simply read through its footer, as every part was
+                  # before this existed -- but a part moved without its
+                  # index must not leave a stale one behind either, so the
+                  # destination is cleared when the artifact has none.
+                  index = src.with_name(f"{p}.pqidx.json")
+                  target = year_dir / f"{p}.pqidx.json"
+                  if index.is_file():
+                      index.rename(target)
+                  else:
+                      target.unlink(missing_ok=True)
+                      print(f"year={y}/{p}.parquet: no footer index in its "
+                            f"artifact; publishing the part alone")
               print(f"year={y}: all {len(planned[str(y)])} planned part(s) delivered")
           tmp = Path("staging/.duckdb-tmp")
           tmp.mkdir(exist_ok=True)

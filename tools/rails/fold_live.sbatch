@@ -36,11 +36,15 @@
 #   4. Write a zero-row replacement for each live part it folded, with the
 #      same schema (s2_build.write_empty_part, what consolidate-month.yml
 #      publishes).
-#   5. Upload items.parquet, then the emptied live parts (--force: a fold
-#      replaces all of them). The order matters: a reader that sees the new
-#      items and the old live parts sees some scenes twice, which dedupe on
-#      id removes; one that saw an empty live part before the new items
-#      would see a hole.
+#   5. Upload items.parquet, then its footer index (items.pqidx.json, which
+#      step 3 wrote beside it), then the emptied live parts (--force: a
+#      fold replaces all of them). Both orders matter. A reader that sees
+#      the new items and the old live parts sees some scenes twice, which
+#      dedupe on id removes; one that saw an empty live part before the new
+#      items would see a hole. And an index must not land ahead of the part
+#      it describes: either way round a client detects the mismatch and
+#      reads the footer instead, but an index uploaded first is wrong for as
+#      long as a multi-gigabyte upload takes.
 #   6. Move the new items.parquet to $PUBLISH/sentinel-2-c1-l2a/year=YYYY/
 #      so the copy on /u matches the bucket (audit_year.sbatch reads it).
 #
@@ -50,6 +54,15 @@
 # sidecar stale. A stale sidecar only slows the search (the explorer
 # detects the size mismatch and falls back to the footer), but regenerate
 # it the same day. Needs the source-coop AWS profile (README.md).
+#
+# The cng-pqidx footer index is NOT in those printed commands, and that is
+# the difference between the two: it is written by the build in step 3 and
+# uploaded by step 5, both inside this job, so it is never stale for longer
+# than one small upload. The printed make_items.py is still what advertises
+# it on the year item -- one HEAD per part tells that run the index is
+# there -- so until the metadata commit is published a client simply does
+# not know about it and reads the footer, which is the behaviour it had
+# before any of this existed.
 #
 # Timing: the daily refresh rewrites the live parts it touched at 03:42
 # UTC. A fold whose window (the download in step 2 to the upload in step
@@ -182,7 +195,10 @@ for Y in ${YEARS//,/ }; do
   else
     echo "year=$Y: no items.parquet published and no slices fetched; live is the whole year (first fold of a new year)"
   fi
-  run rm -f "$OUT/year=$Y/items.parquet"
+  run rm -f "$OUT/year=$Y/items.parquet" "$OUT/year=$Y/items.pqidx.json"
+  # s2_build writes year=$Y/items.pqidx.json beside the part, from the part
+  # it has just checked (tools/make_parquet_index.py). Nothing here has to
+  # ask for it, and nothing can forget to.
   run python3 "$REPO/tools/s2_build.py" --collection "$COLLECTION" \
     --sources "$IN/year=$Y" --years "$Y" --out "$OUT" --memory "$MEMORY"
   # The empty live parts, one per part folded: the schema of the year file
@@ -200,6 +216,15 @@ EOF
   # The year file before the live parts, each verified by size after the put.
   run python3 "$REPO/tools/rails/upload.py" --data-dir "$FOLD/out" --key-prefix "$KEY_PREFIX" \
     --force "$COLLECTION/year=$Y/items.parquet"
+  # Then its footer index, and in that order. The index states the part's
+  # byte length and Last-Modified, so a client detects either mismatch and
+  # reads the footer instead -- but an index uploaded first is wrong for as
+  # long as a multi-gigabyte part takes to follow it, where a part uploaded
+  # first leaves the old index wrong for as long as a 0.5 MB JSON takes.
+  # The year item that advertises it is published later still, from a
+  # laptop, by the commands this job prints.
+  run python3 "$REPO/tools/rails/upload.py" --data-dir "$FOLD/out" --key-prefix "$KEY_PREFIX" \
+    --force "$COLLECTION/year=$Y/items.pqidx.json"
   for NAME in "${PARTS[@]}"; do
     run python3 "$REPO/tools/rails/upload.py" --data-dir "$FOLD/out" --key-prefix "$KEY_PREFIX" \
       --force "$COLLECTION/year=$Y/$NAME"
