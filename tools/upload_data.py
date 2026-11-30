@@ -53,7 +53,10 @@ from publish import (  # noqa: E402
     unedited_sentinels,
     upload_all,
 )
-from make_parquet_index import INDEX_SUFFIX  # noqa: E402
+# From s2_collections, not from make_parquet_index: this script runs in the
+# publish gate, which installs no duckdb, and the generator imports it at
+# module level. s2_collections is stdlib only.
+from s2_collections import INDEX_SUFFIX  # noqa: E402
 
 # The suffixes that may reach the bucket. This is an allow-list, and it names
 # what may pass rather than what may not. A staging tree grows new scratch

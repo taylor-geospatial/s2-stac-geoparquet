@@ -291,25 +291,24 @@ cluster backfilled Collection 1.
 
 ### Footer indexes
 
-A year part is a few gigabytes with a footer of several megabytes: the 2025
-Collection 1 part is 6.31 GB with a 7,915,056-byte footer, 825 row groups
-across 61 leaf columns of thrift. A client that wants nine of those columns
-has to read all of it, in three sequential requests, before it can plan one
-range read, and nothing can overlap that.
+A year part carries a large footer. The 2025 Collection 1 part is 6.31 GB
+with a 7,915,056-byte footer: 825 row groups across 61 leaf columns of
+thrift. A client that wants nine of those columns reads the whole footer
+first, in three sequential requests. Nothing overlaps those three.
 
-So each part is published with a `<stem>.pqidx.json` beside it, carrying the
-slice of the footer such a client needs: the pruned schema, every covered
-column chunk's byte range per row group, the statistics that decide which
-row groups to read, and the geometry column's per-row-group bounding box.
-**Measured on the 2025 part: 481,314 bytes against 7,915,056, and one
-request instead of three.** The answer a client gets does not change --
-same row groups selected, same bytes read, same rows -- only what it costs
-to work it out.
+So each part gets a `<stem>.pqidx.json` beside it. That document holds the
+slice of the footer such a client needs. It names the pruned schema. It
+gives every covered column chunk's byte range per row group. It carries the
+per-row-group statistics a client prunes by, and the geometry column's
+per-row-group bounding box. **Measured on the 2025 part:** 481,314 bytes
+against 7,915,056, in one request rather than three. A client reaches the
+same answer either way, over the same row groups and the same bytes. Only
+the cost of working it out changes.
 
-`tools/make_parquet_index.py` writes one, and `tools/s2_build.py` calls it
-the moment a part has passed its gpio check, so an index is never older than
-the bytes it describes and no publishing step has to remember it. Each year
-item advertises the ones that exist as an asset of its own, bound to the
+`tools/make_parquet_index.py` writes one. `tools/s2_build.py` calls it the
+moment a part has passed its gpio check, so an index never describes older
+bytes than its own, and no publishing step has to remember it. Each year
+item then advertises the indexes that exist, each as an asset bound to the
 data asset it indexes:
 
 ```json
@@ -322,21 +321,21 @@ data asset it indexes:
 }
 ```
 
-Which columns are covered is `index_columns` in
-[`tools/s2_collections.py`](tools/s2_collections.py): the nine a generic
-imagery search over STAC-GeoParquet asks for, plus the three more this
-repo's own explorer reads, so one file can serve both.
+`index_columns` in [`tools/s2_collections.py`](tools/s2_collections.py)
+names the covered columns. Nine of them serve a generic imagery search over
+the published parquet. Three more serve this repo's own explorer, so one
+file can answer both readers.
 
-The format is `cng-pqidx/1.0`, a **draft** that lives in another repository
-(`cholmes/cng-map-widgets`, `spec-draft/parquet-sidecar.md`) and is not
-settled. Two consequences worth knowing. The document states the part's byte
-length and `Last-Modified`, so a client that meets a stale index detects it
-from headers it is already receiving and reads the footer instead -- which is
-why a part is always uploaded before its index, never after. And the
-explorer's own `<stem>.idx.json` search sidecar
-(`tools/make_search_sidecar.mjs`) is unchanged and still published: the two
-layouts cannot share bytes, so the transition is two filenames rather than
-one changed one.
+The format is `cng-pqidx/1.0`, a **draft** in another repository
+(`cholmes/cng-map-widgets`, `spec-draft/parquet-sidecar.md`), and it is not
+settled. Two consequences are worth knowing. First, the document states the
+part's byte length and `Last-Modified`. A client that meets a stale index
+spots it in headers it already receives, and falls back to the footer. Each
+part therefore uploads before its own index, never after. Second, the
+explorer still reads its own `<stem>.idx.json` search sidecar
+(`tools/make_search_sidecar.mjs`), and this pipeline still writes one. The
+two layouts cannot share bytes, so the transition takes two filenames
+rather than one changed one.
 
 ### Credentials
 

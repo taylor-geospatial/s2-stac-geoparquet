@@ -19,6 +19,7 @@ Run: python3 tests/test_upload_data.py
 import importlib.util
 import io
 import os
+import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -61,6 +62,34 @@ def exit_message(call) -> str:
         return str(exc.code)
     return ""
 
+
+# --- the gate's own dependencies ---------------------------------------
+# This script and the tool it tests run in the `gates` CI job, which
+# installs rashid and stac-check and nothing else -- no duckdb, no pyarrow.
+# So upload_data.py may not reach, even transitively, anything that needs
+# them. It names the footer index's suffix, and the tool that writes one
+# imports duckdb at module level; taking that constant from there made the
+# whole publish gate fail to import. The constant lives in s2_collections
+# instead, which is stdlib only, and this is the check that keeps it there.
+guard = """
+import builtins, sys
+blocked = {"duckdb", "pyarrow", "boto3", "yaml"}
+real = builtins.__import__
+def guarded(name, *a, **k):
+    if name.split(".")[0] in blocked:
+        raise ModuleNotFoundError("No module named %r" % name)
+    return real(name, *a, **k)
+builtins.__import__ = guarded
+sys.path.insert(0, "tools")
+import upload_data
+assert upload_data.SIDECAR_SUFFIXES
+print("ok")
+"""
+probe = subprocess.run([sys.executable, "-c", guard], cwd=ROOT,
+                       capture_output=True, text=True)
+check(probe.returncode == 0 and probe.stdout.strip() == "ok",
+      "upload_data.py must import with no duckdb or pyarrow installed, "
+      f"because the gate job has neither:\n{probe.stderr[-900:]}")
 
 # --- the extension allow-list ------------------------------------------
 check(".parquet" in PUBLISHABLE_SUFFIXES, "parquet is publishable")

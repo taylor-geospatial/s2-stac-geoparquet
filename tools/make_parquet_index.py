@@ -80,14 +80,17 @@ import duckdb
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import s2_collections as cols  # noqa: E402
-from s2_collections import CollectionConfig  # noqa: E402
+# `INDEX_SPEC` (the one `spec` value this writes and `--check` accepts,
+# section 6.1) and `INDEX_SUFFIX` (what a published index is named, beside
+# the part it describes) live in s2_collections, which is stdlib only --
+# tools/upload_data.py needs the suffix and runs in a CI job with no
+# duckdb. Re-exported here because this module is where they are about.
+from s2_collections import (  # noqa: E402
+    INDEX_SPEC, INDEX_SUFFIX, CollectionConfig,
+)
 from s2_schema import USER_AGENT  # noqa: E402
 
-#: The one `spec` value this writes and `--check` accepts (section 6.1).
-INDEX_SPEC = "cng-pqidx/1.0"
 GENERATOR = "s2-catalog-make-parquet-index/1.0"
-#: What a published index is named, beside the part it describes.
-INDEX_SUFFIX = ".pqidx.json"
 
 UA = {"User-Agent": USER_AGENT}
 

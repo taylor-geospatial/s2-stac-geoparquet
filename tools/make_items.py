@@ -85,8 +85,9 @@ import s2_collections as cols  # noqa: E402
 from s2_build import (  # noqa: E402
     ZONE_PARTS, ZONE_PARTS_8, live_part_names,
 )
-from make_parquet_index import INDEX_SPEC, INDEX_SUFFIX  # noqa: E402
-from s2_collections import CollectionConfig  # noqa: E402
+from s2_collections import (  # noqa: E402
+    INDEX_SPEC, INDEX_SUFFIX, CollectionConfig,
+)
 from s2_schema import USER_AGENT  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent

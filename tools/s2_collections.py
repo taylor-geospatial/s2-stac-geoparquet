@@ -17,6 +17,16 @@ import s2c1_schema
 DEFAULT = "sentinel-2-l2a"
 PUBLIC = "https://data.source.coop/tge-labs/s2-stac-geoparquet"
 
+# The footer index a part is published with (tools/make_parquet_index.py).
+# The two names live here, rather than in that tool, because the publish
+# gate needs them and must not need DuckDB: tools/upload_data.py admits the
+# suffix and tools/make_items.py advertises the spec, and
+# tests/test_upload_data.py runs in a CI job that installs neither duckdb
+# nor anything else the index generator imports. This module is stdlib only
+# and every tool already reads its collection from it.
+INDEX_SPEC = "cng-pqidx/1.0"
+INDEX_SUFFIX = ".pqidx.json"
+
 
 @dataclass(frozen=True)
 class CollectionConfig:
