@@ -34,6 +34,7 @@ from upload_data import (  # noqa: E402
     data_root,
     is_data_publishable,
     unedited_sentinels,
+    upload_waves,
 )
 
 errors: list[str] = []
@@ -67,8 +68,12 @@ check(".pmtiles" in PUBLISHABLE_SUFFIXES, "pmtiles is publishable")
 check(".geojson" not in PUBLISHABLE_SUFFIXES, "geojson scratch never uploads")
 check(is_data_publishable(Path("c1/year=2025/items.idx.json")),
       "a search sidecar uploads beside its part")
+check(is_data_publishable(Path("c1/year=2025/items.pqidx.json")),
+      "a cng-pqidx footer index uploads beside its part")
 check(not is_data_publishable(Path("c1/scratch.json")),
       "a plain .json still never uploads")
+check(not is_data_publishable(Path("c1/year=2025/items.pqidx.json.tmp")),
+      "a half-written footer index never uploads")
 check(is_data_publishable(Path("a/roads.parquet")), "parquet passes")
 check(is_data_publishable(Path("a/roads.PARQUET")), "suffix case is ignored")
 check(is_data_publishable(Path("a/tiles.pmtiles")), "pmtiles passes")
@@ -127,7 +132,59 @@ with tempfile.TemporaryDirectory() as tmp:
         "pmtiles content type comes from publish.py",
     )
 
-    # The bare-prefix case: no prefix at all.
+    # --- a part and its footer index ----------------------------------
+    # Ordering is the whole point here. An index that lands before its part
+    # describes bytes that are not there yet, for as long as a multi-gigabyte
+    # upload takes; a part that lands first leaves the old index wrong for as
+    # long as a small JSON takes. So every index goes in the second wave, and
+    # the second wave does not start until the first has finished.
+    write(root / "staging/c1/year=2025/items.parquet")
+    write(root / "staging/c1/year=2025/items.pqidx.json", "{}")
+    write(root / "staging/c1/year=2025/live-11.parquet")
+    write(root / "staging/c1/year=2025/live-11.pqidx.json", "{}")
+    indexed = collect_data_uploads(config, root)
+    first, indexes = upload_waves(indexed)
+    check({u.key for u in indexes} == {
+        "a/prefix/c1/year=2025/items.pqidx.json",
+        "a/prefix/c1/year=2025/live-11.pqidx.json",
+    }, f"the second wave is the indexes alone, got {[u.key for u in indexes]}")
+    check(not any(u.key.endswith(".pqidx.json") for u in first),
+          "no index may go up in the first wave")
+    check(len(first) + len(indexes) == len(indexed),
+          "the two waves together are every upload, once")
+    check({u.key for u in indexed} >= {
+        "a/prefix/c1/year=2025/items.parquet",
+        "a/prefix/c1/year=2025/items.pqidx.json",
+    }, "the walk admits a part and its index")
+    check(
+        {u.key: u.content_type for u in indexed}[
+            "a/prefix/c1/year=2025/items.pqidx.json"] == "application/json",
+        "an index is served as application/json",
+    )
+
+    # --only names one part and carries that part's index with it, because
+    # the caller is s2_build.py --on-part-done and a job that then times out
+    # has published everything it finished.
+    only = collect_data_uploads(config, root, only="c1/year=2025/items.parquet")
+    check({u.key for u in only} == {
+        "a/prefix/c1/year=2025/items.parquet",
+        "a/prefix/c1/year=2025/items.pqidx.json",
+    }, f"--only should carry the sibling index, got {[u.key for u in only]}")
+    check([u.key for u in upload_waves(only)[1]]
+          == ["a/prefix/c1/year=2025/items.pqidx.json"],
+          "--only still puts the index in the second wave")
+
+    # A part with no index staged beside it is just a part.
+    write(root / "staging/c1/year=2024/items.parquet")
+    lone = collect_data_uploads(config, root, only="c1/year=2024/items.parquet")
+    check([u.key for u in lone] == ["a/prefix/c1/year=2024/items.parquet"],
+          "--only on a part with no index uploads the part alone")
+
+    # The bare-prefix case: no prefix at all. Re-derived from the first four
+    # staged files, so the index fixtures above do not change the expectation.
+    for stray in sorted((root / "staging/c1").rglob("*")):
+        if stray.is_file():
+            stray.unlink()
     flat = dict(config, write_prefix="s3://a-bucket")
     check(
         {u.key for u in collect_data_uploads(flat, root)}

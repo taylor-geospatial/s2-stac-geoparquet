@@ -40,6 +40,12 @@ CI_LIGHT = os.environ.get("CI_LIGHT") == "1"
 DATA_SUFFIXES = (
     ".parquet", ".pmtiles", ".tif", ".tiff", ".copc.laz", ".laz", ".gpkg",
     ".zarr", ".geojsonl", ".shp", ".zip",
+    # A part's footer index (tools/make_parquet_index.py) is derived from a
+    # Parquet part and published beside it, so it stays out of git for the
+    # same reason the part does. Named by its whole double suffix, never
+    # ".json", so a STAC document whose href really is missing is still
+    # caught.
+    ".pqidx.json",
 )
 
 

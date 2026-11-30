@@ -259,15 +259,25 @@ def test_audit_smoke_audits_the_smoke_month_only():
 
 
 def test_fold_live_uploads_the_year_file_before_every_emptied_live_part():
-    """The year file first, then one put per live part folded -- here the
-    whole candidate list, because a dry run assumes every probe answers 200.
-    A reader that sees the new year file and an old live part sees some
-    scenes twice; one that saw an emptied part first would see a hole."""
+    """The year file first, then its footer index, then one put per live
+    part folded -- here the whole candidate list, because a dry run assumes
+    every probe answers 200.
+
+    Two orders, both load-bearing. A reader that sees the new year file and
+    an old live part sees some scenes twice; one that saw an emptied part
+    first would see a hole. And the footer index has to follow the part it
+    describes rather than lead it: either way round a client detects the
+    mismatch and reads the footer instead, but an index put first is wrong
+    for as long as a multi-gigabyte upload takes, where a part put first
+    leaves the old index wrong for as long as a small JSON takes.
+    """
     out = _bash(RAILS / "fold_live.sbatch", _dry_env(YEARS="2026")).stdout
     puts = [line for line in out.splitlines() if "upload.py" in line]
-    assert len(puts) == 1 + 13
+    assert len(puts) == 2 + 13
     assert puts[0].endswith("--force sentinel-2-c1-l2a/year=2026/items.parquet")
-    assert [p.split("/")[-1] for p in puts[1:]] == LIVE_NAMES.split()
+    assert puts[1].endswith(
+        "--force sentinel-2-c1-l2a/year=2026/items.pqidx.json")
+    assert [p.split("/")[-1] for p in puts[2:]] == LIVE_NAMES.split()
     assert out.index("s2_build.py") < out.index("upload.py")
     assert "make_items.py --collection sentinel-2-c1-l2a" in out
 
