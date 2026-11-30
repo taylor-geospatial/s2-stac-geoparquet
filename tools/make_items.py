@@ -105,15 +105,14 @@ PUBLIC = cols.PUBLIC
 # that publishes none, which is the cost the whole arrangement exists to
 # avoid: the href is already in a document it was going to fetch anyway.
 #
-# `roles: ["index"]` and the two `cng:` fields are not registered STAC: the
-# format is a draft (cholmes/cng-map-widgets, spec-draft/parquet-sidecar.md
-# section 8) and this is the first publisher of it. The draft itself proposes
-# `["index", "metadata"]`, so that an older STAC client reading only roles it
-# knows would class the file as metadata rather than as data; the consumer
-# this is being published for keys on `index` alone and wants nothing else in
-# the list, so that is what goes out. Worth settling before a second
-# publisher arrives.
-INDEX_ROLES = ["index"]
+# The roles and the two `cng:` fields are not registered STAC: the format is
+# a draft (cholmes/cng-map-widgets, spec-draft/parquet-sidecar.md section 8)
+# and this is the first publisher of it. Both tokens are what that section
+# asks for, and each earns its place. `index` is what a client matches on,
+# without having to know the key convention. `metadata` is what keeps an
+# older STAC client -- one that reads only the roles it already knows --
+# from classing the file as data and trying to read it as part of the table.
+INDEX_ROLES = ["index", "metadata"]
 
 
 def index_name(part_name: str) -> str:

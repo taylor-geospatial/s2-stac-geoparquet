@@ -557,7 +557,12 @@ def test_an_index_is_advertised_only_where_one_exists(year_with_parts, con):
     index_asset = assets["data-index"]
     assert index_asset["href"] == "./items.pqidx.json"
     assert index_asset["type"] == "application/json"
-    assert index_asset["roles"] == ["index"]
+    # Both tokens, per the draft's section 8. `index` is what a client
+    # matches on; `metadata` is what stops an older STAC client classing the
+    # file as data and trying to read it as part of the table. An index
+    # asset must therefore NOT look like a data slice.
+    assert index_asset["roles"] == ["index", "metadata"]
+    assert "data" not in index_asset["roles"]
     assert index_asset["cng:indexes"] == "data"
     assert index_asset["cng:index_spec"] == INDEX_SPEC
     # The binding names the data asset's KEY, and that key is really there.
@@ -599,7 +604,8 @@ def test_a_probe_that_cannot_answer_keeps_what_was_recorded(tmp_path, con):
                      "start_datetime": "2026-01-01T00:00:00Z",
                      "end_datetime": "2026-02-01T00:00:00Z",
                      "file:size": 1234},
-            "data-index": {"href": "./items.pqidx.json", "roles": ["index"],
+            "data-index": {"href": "./items.pqidx.json",
+                           "roles": ["index", "metadata"],
                            "cng:indexes": "data",
                            "cng:index_spec": INDEX_SPEC},
         },

@@ -319,7 +319,7 @@ bound to the data asset it indexes:
 "data-index": {
   "href": "./items.pqidx.json",
   "type": "application/json",
-  "roles": ["index"],
+  "roles": ["index", "metadata"],
   "cng:indexes": "data",
   "cng:index_spec": "cng-pqidx/1.0"
 }
