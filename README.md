@@ -289,6 +289,58 @@ and how each was backfilled, see [`tools/README.md`](tools/README.md) under
 "Sync & backfill". GitHub backfilled the first collection, and the RAILS
 cluster backfilled Collection 1.
 
+### Footer indexes
+
+A year part comes with a large footer. The 2025 Collection 1 part measures
+6.31 GB, and its footer 7,915,056 bytes across 825 row groups and 61 leaf
+columns of thrift. A client that wants nine of those columns must read that
+whole footer first, in three requests it can only make one after another.
+
+So each part gets a `<stem>.pqidx.json` beside it. That document covers
+the slice of the footer such a client needs:
+
+- a pruned schema
+- each covered column chunk's byte range per row group
+- the per-row-group statistics a client prunes by
+- the geometry column's per-row-group bounding box
+
+**Measured on the 2025 part:** 481,314 bytes against 7,915,056, in one
+request rather than three. A client reaches the same answer either way,
+over the same row groups and the same bytes. Only the cost of working it
+out changes.
+
+`tools/make_parquet_index.py` writes one. `tools/s2_build.py` calls it the
+moment a part has passed its gpio check. That timing writes each index from
+the bytes it describes, and spares every publishing step from remembering
+it. Year items advertise whichever indexes exist, one asset per index,
+bound to the data asset it indexes:
+
+```json
+"data-index": {
+  "href": "./items.pqidx.json",
+  "type": "application/json",
+  "roles": ["index", "metadata"],
+  "cng:indexes": "data",
+  "cng:index_spec": "cng-pqidx/1.0"
+}
+```
+
+`index_columns` in [`tools/s2_collections.py`](tools/s2_collections.py)
+specifies the covered columns. Nine of them serve a generic imagery search
+over the published parquet. Three more serve this repo's own explorer. One
+file can then answer both readers.
+
+The format is `cng-pqidx/1.0`, a **draft** in another repository
+(`cholmes/cng-map-widgets`, `spec-draft/parquet-sidecar.md`), and it is not
+settled. Two consequences are worth knowing. First, the document states the
+part's byte length and `Last-Modified`. A client that meets a stale index
+spots it in headers it already receives, and falls back to the footer. Each
+part uploads before its own index, never after. Second, the explorer still
+reads its own `<stem>.idx.json` search sidecar
+(`tools/make_search_sidecar.mjs`), and this pipeline still writes one. Each
+layout needs its own bytes. This transition takes two filenames rather than
+one changed one.
+
 ### Credentials
 
 A workflow that writes to Source Cooperative assumes a role by OIDC and reads

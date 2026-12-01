@@ -17,6 +17,16 @@ import s2c1_schema
 DEFAULT = "sentinel-2-l2a"
 PUBLIC = "https://data.source.coop/tge-labs/s2-stac-geoparquet"
 
+# The footer index a part is published with (tools/make_parquet_index.py).
+# The two names live here, rather than in that tool, because the publish
+# gate needs them and must not need DuckDB: tools/upload_data.py admits the
+# suffix and tools/make_items.py advertises the spec, and
+# tests/test_upload_data.py runs in a CI job that installs neither duckdb
+# nor anything else the index generator imports. This module is stdlib only
+# and every tool already reads its collection from it.
+INDEX_SPEC = "cng-pqidx/1.0"
+INDEX_SUFFIX = ".pqidx.json"
+
 
 @dataclass(frozen=True)
 class CollectionConfig:
@@ -52,6 +62,49 @@ class CollectionConfig:
     @property
     def public_base(self) -> str:
         return f"{PUBLIC}/{self.catalog_dir}"
+
+    @property
+    def index_columns(self) -> tuple[str, ...]:
+        """The top-level columns a part's `cng-pqidx/1.0` index covers.
+
+        One list for two readers, which is why it indexes more than either
+        needs on its own. The first nine are what a generic imagery search
+        over STAC-GeoParquet asks for (`@cngeo/stac`'s `ImagerySearch`), and
+        the set has to be complete rather than cheap: a column such a client
+        needs and the index does not cover sends it to the footer instead,
+        so the index would have cost a request and bought nothing. The last
+        three are what this repo's own explorer reads on top of those -- the
+        tile column it binary-searches on, and the two scene-quality columns
+        it shows -- so one published file can serve both once the explorer
+        migrates off `<stem>.idx.json`.
+
+        `assets` is deliberately absent. It is a JSON string of about 18 KB
+        a row, nothing plans by it, and a client that wants one scene's
+        assets is better off reading that scene's own STAC item.
+        """
+        return ("id", "datetime", "bbox", "geometry", "eo:cloud_cover",
+                "thumbnail_url", "links", "platform", "constellation",
+                self.tile_column, "s2:nodata_pixel_percentage",
+                "s2:processing_baseline")
+
+    @property
+    def index_stats(self) -> tuple[str, ...]:
+        """The covered columns whose per-row-group min/max the index carries.
+
+        Statistics are what a client prunes row groups by, and strings are
+        what make an index big: measured on the 2025 part, carrying them for
+        `links` and `thumbnail_url` would cost 297 KB and 251 KB of what is
+        otherwise a 0.4 MB document, and nothing filters by either. These
+        three are what something really does filter by -- time, cloud cover,
+        and the tile range the explorer's scene search admits row groups by.
+        The tile column is named here precisely because a default chosen by
+        physical type would leave a string column out.
+
+        The geometry column is not in this list. Its per-row-group extent is
+        carried as a bounding box (`geometry.bbox`), not as the min and max
+        of its WKB.
+        """
+        return ("datetime", "eo:cloud_cover", self.tile_column)
 
 
 _FIRST = CollectionConfig(

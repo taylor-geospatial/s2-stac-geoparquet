@@ -416,7 +416,12 @@ def staged_c1_year(directory: Path, year: int = 2026) -> Path:
     proc = _build_c1(tail, chunks, ["--months", "3", "--name", "live-03.parquet"],
                      years=str(year))
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    (tail / f"year={year}" / "live-03.parquet").rename(year_dir / "live-03.parquet")
+    # Both files, and together: s2_build writes a footer index beside every
+    # part it finishes, and a part moved without its index is the one state
+    # the publishing side must never produce -- a staged part whose index
+    # says nothing about it, or worse, an index of some former file.
+    for name in ("live-03.parquet", "live-03.pqidx.json"):
+        (tail / f"year={year}" / name).rename(year_dir / name)
     return year_dir
 
 
@@ -434,7 +439,14 @@ def test_c1_parts_are_the_year_file_and_the_monthly_tail():
 
 def test_c1_discover_probes_the_c1_base_and_only_two_names():
     """--remote-baseline for Collection 1 asks about two files under the
-    Collection 1 public base, never a zone part."""
+    Collection 1 public base, never a zone part.
+
+    A part that IS there is then asked one more question -- whether its
+    footer index is published beside it -- so the probes come in pairs.
+    That second probe is what keeps a year item from advertising an index
+    that is not there, which would cost every client a 404 and a fall back
+    to the footer.
+    """
     asked = []
 
     def probe(url):
@@ -445,15 +457,34 @@ def test_c1_discover_probes_the_c1_base_and_only_two_names():
         year_dir = Path(td) / "year=2026"
         year_dir.mkdir()
         parts = discover(year_dir, 2026, True, None, probe, config=C1)
-    assert asked == [f"{C1.public_base}/year=2026/items.parquet",
-                     f"{C1.public_base}/year=2026/live.parquet",
-                     *(f"{C1.public_base}/year=2026/live-{m:02d}.parquet"
-                       for m in range(1, 13))]
+    names = ["items", "live", *(f"live-{m:02d}" for m in range(1, 13))]
+    assert asked == [
+        url for name in names
+        for url in (f"{C1.public_base}/year=2026/{name}.parquet",
+                    f"{C1.public_base}/year=2026/{name}.pqidx.json")]
     assert not any("z01-20" in url for url in asked)
     assert C1.public_base.endswith("/sentinel-2-c1-l2a")
     assert [(p["key"], p["source"]) for p in parts] == [
         ("data", "remote"), ("live", "remote"),
         *((f"live-{m:02d}", "remote") for m in range(1, 13))]
+    assert all(p["index"] for p in parts)
+
+
+def test_discover_asks_nothing_about_the_index_of_an_absent_part():
+    """A part that is not published gets no second probe: there is nothing
+    for an index to be an index of."""
+    asked = []
+
+    def probe(url):
+        asked.append(url)
+        return ABSENT, None
+
+    with tempfile.TemporaryDirectory() as td:
+        year_dir = Path(td) / "year=2026"
+        year_dir.mkdir()
+        assert discover(year_dir, 2026, True, None, probe, config=C1) == []
+    assert asked, "nothing was probed at all"
+    assert not any(url.endswith(".pqidx.json") for url in asked)
 
 
 def test_c1_year_item_links_items_and_the_months_that_exist():
@@ -470,8 +501,13 @@ def test_c1_year_item_links_items_and_the_months_that_exist():
     assert item["collection"] == "sentinel-2-c1-l2a"
     assert item["id"] == "2026"
     assert item["properties"]["title"] == "Sentinel-2 Collection 1 L2A scenes, 2026"
+    # Each part, and the footer index s2_build wrote beside it when it built
+    # the fixture: an index asset follows the data asset it is bound to.
     assert [a["href"] for a in item["assets"].values()] == [
-        "./items.parquet", "./live-03.parquet"]
+        "./items.parquet", "./items.pqidx.json",
+        "./live-03.parquet", "./live-03.pqidx.json"]
+    assert item["assets"]["data-index"]["cng:indexes"] == "data"
+    assert item["assets"]["live-03-index"]["cng:indexes"] == "live-03"
     assert item["assets"]["data"]["title"] == "2026 scenes, GeoParquet 2.0"
     # Collection 1's tail is one file per month, merged by the fold on
     # RAILS, not consolidated.
@@ -514,7 +550,8 @@ def test_c1_year_item_sums_over_whatever_months_exist():
             ("data", "local"), ("live-02", "local"), ("live-03", "local")]
         item = build_item(connect(), 2026, parts, None, config=C1)
     assert item["properties"]["table:row_count"] == 300 + 100 + 100
-    assert [a["table:row_count"] for a in item["assets"].values()] == [300, 100, 100]
+    assert [a["table:row_count"] for a in item["assets"].values()
+            if "table:row_count" in a] == [300, 100, 100]
     assert item["assets"]["live-02"]["start_datetime"].startswith("2026-02-")
     assert item["assets"]["live-03"]["start_datetime"].startswith("2026-03-")
     assert item["properties"]["start_datetime"].startswith("2026-01-01T")

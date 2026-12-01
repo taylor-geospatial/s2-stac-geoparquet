@@ -14,6 +14,25 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def parts_in(year_dir: Path) -> list[str]:
+    """The Parquet parts a build wrote under a year directory, sorted.
+
+    Every part now has a `<stem>.pqidx.json` footer index beside it:
+    s2_build calls tools/make_parquet_index.py the moment a part passes its
+    gpio check, so a bare directory listing is no longer the list of parts.
+    The assertions below are about which parts a build wrote, so they go
+    through this; the indexes themselves are asserted by
+    tests/test_parquet_index.py, and that an index is written beside every
+    part is asserted once, by test_every_written_part_gets_a_footer_index.
+    """
+    return sorted(path.name for path in year_dir.glob("*.parquet"))
+
+
+def indexes_in(year_dir: Path) -> list[str]:
+    """The footer indexes under a year directory, sorted."""
+    return sorted(path.name for path in year_dir.glob("*.pqidx.json"))
+
+
 def _mk_chunk(con, path, rows):
     """rows: list of (id, iso_datetime, generation_time, lon, lat)"""
     vals = ", ".join(
@@ -173,7 +192,7 @@ def test_build_keeps_the_sort_past_one_row_group():
         assert len(keys) == BIG_ROWS
         assert keys == sorted(keys)
         assert len({k[0] for k in keys}) == 12       # months really do vary
-        assert [p.name for p in (out / "year=2024").iterdir()] == \
+        assert parts_in(out / "year=2024") == \
             ["items.parquet"]
 
 
@@ -321,7 +340,7 @@ def test_split_zones_writes_one_sorted_part_per_range():
         proc = _build_split(out, chunks, ["--split", "zones"])
         assert proc.returncode == 0, proc.stdout + proc.stderr
         year_dir = out / "year=2020"
-        assert sorted(p.name for p in year_dir.iterdir()) == \
+        assert parts_in(year_dir) == \
             [f"{label}.parquet" for label in ZONE_LABELS]
 
         total = 0
@@ -361,7 +380,7 @@ def test_split_zones_writes_nothing_for_an_empty_range():
         out = Path(td) / "publish"
         proc = _build_split(out, chunks, ["--split", "zones"])
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert sorted(p.name for p in (out / "year=2020").iterdir()) == \
+        assert parts_in(out / "year=2020") == \
             ["z01-20.parquet", "z21-35.parquet", "z47-60.parquet"]
         assert "year=2020/z36-46.parquet: no rows, skipped" in proc.stdout
 
@@ -389,6 +408,49 @@ def test_split_zones_refuses_a_tile_it_cannot_place():
         assert not list((out / "year=2020").glob("*.parquet"))
 
 
+def test_every_written_part_gets_a_footer_index():
+    """A part and its `<stem>.pqidx.json`, written together or not at all.
+
+    The index is derived from the part's own footer, so the only way it can
+    be wrong is to be older than the part. Writing it inside the build --
+    straight after the gpio check, before --on-part-done can upload
+    anything -- is what puts "older than the part" out of reach: there is no
+    step a person can forget, and no window in which the two disagree on
+    disk.
+
+    Asserted across the zone split, because a year written as eight parts is
+    where a per-part artefact is easiest to drop.
+    """
+    con = duckdb.connect()
+    con.execute("INSTALL spatial; LOAD spatial;")
+    with tempfile.TemporaryDirectory() as td:
+        chunks = Path(td) / "chunks" / "api"
+        chunks.mkdir(parents=True)
+        _mk_zone_chunk(con, chunks / "a.parquet", list(range(1, 61)),
+                       year=ZONE_SPLIT_8_FROM)
+        out = Path(td) / "publish"
+        proc = _build_split(out, chunks, ["--split", "zones"],
+                            year=ZONE_SPLIT_8_FROM)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        year_dir = out / f"year={ZONE_SPLIT_8_FROM}"
+        written = parts_in(year_dir)
+        assert len(written) > 1, f"the fixture built {written}"
+        assert indexes_in(year_dir) == [
+            name.removesuffix(".parquet") + ".pqidx.json" for name in written]
+        for name in written:
+            index = year_dir / (name.removesuffix(".parquet") + ".pqidx.json")
+            document = json.loads(index.read_text())
+            assert document["spec"] == "cng-pqidx/1.0"
+            # Each index describes ITS part, by name and by byte length.
+            assert document["file"]["href"].endswith(
+                f"year={ZONE_SPLIT_8_FROM}/{name}")
+            assert document["file"]["byte_length"] == \
+                (year_dir / name).stat().st_size
+            assert document["num_rows"] == con.execute(
+                f"SELECT count(*) FROM read_parquet('{year_dir / name}')"
+            ).fetchone()[0]
+
+
 def test_without_split_the_year_is_one_file_as_before():
     """The legacy path: no --split, one items.parquet, every row, sorted."""
     con = duckdb.connect()
@@ -401,7 +463,7 @@ def test_without_split_the_year_is_one_file_as_before():
         out = Path(td) / "publish"
         proc = _build_split(out, chunks)
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert [p.name for p in (out / "year=2020").iterdir()] == \
+        assert parts_in(out / "year=2020") == \
             ["items.parquet"]
         keys = con.execute(
             f"SELECT _month, _hilbert FROM "
@@ -529,7 +591,7 @@ def test_split_zones_writes_eight_parts_from_2021():
         proc = _build_split(out, chunks, ["--split", "zones"], year=year)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         year_dir = out / f"year={year}"
-        assert sorted(p.name for p in year_dir.iterdir()) == \
+        assert parts_in(year_dir) == \
             sorted(f"{label}.parquet" for label in OCTANT_LABELS)
 
         total = 0
@@ -593,7 +655,7 @@ def test_only_parts_writes_just_the_named_part():
                             year=year)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         year_dir = out / f"year={year}"
-        assert [p.name for p in year_dir.iterdir()] == ["z21-31.parquet"]
+        assert parts_in(year_dir) == ["z21-31.parquet"]
         part = year_dir / "z21-31.parquet"
         rows = con.execute(
             f'SELECT "s2:mgrs_tile", _month, _hilbert '
@@ -621,7 +683,7 @@ def test_only_parts_accepts_several_labels():
                             ["--split", "zones", "--only-parts",
                              "z53-60,z01-15"], year=year)
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert sorted(p.name for p in (out / f"year={year}").iterdir()) == \
+        assert parts_in(out / f"year={year}") == \
             ["z01-15.parquet", "z53-60.parquet"]
         assert f"{distinct - (15 + 8) * 2:,} row(s) of other zone ranges" \
             in proc.stdout
@@ -827,7 +889,7 @@ def test_skip_existing_builds_only_the_unpublished_parts():
     with tempfile.TemporaryDirectory() as td:
         chunks, bucket_dir = _publish_fixture(con, Path(td), year,
                                               list(range(1, 61)))
-        for part in (bucket_dir / f"year={year}").iterdir():
+        for part in (bucket_dir / f"year={year}").glob("*.parquet"):
             if part.name not in published:
                 part.unlink()  # the run "timed out" after these two
         bucket = _Bucket(root=bucket_dir)
@@ -841,7 +903,7 @@ def test_skip_existing_builds_only_the_unpublished_parts():
                 "--on-part-done", hook], year=year)
             assert proc.returncode == 0, proc.stdout + proc.stderr
             year_dir = out / f"year={year}"
-            built = sorted(p.name for p in year_dir.iterdir())
+            built = parts_in(year_dir)
             assert built == sorted(f"{lb}.parquet" for lb in OCTANT_LABELS
                                    if f"{lb}.parquet" not in published)
             for name, rows in (("z01-15.parquet", 15), ("z36-40.parquet", 5)):
@@ -922,7 +984,7 @@ def test_skip_existing_row_check_with_an_injected_count():
             probe=probe, remote_rows=same)
         assert (written, skipped, parts_written) == (2, 1, 1)
         assert seen == [f"http://bucket/sentinel-2-l2a/year={year}/z01-15.parquet"]
-        assert sorted(p.name for p in (Path(td) / "ok" / f"year={year}").iterdir()) \
+        assert parts_in(Path(td) / "ok" / f"year={year}") \
             == ["z36-40.parquet"]
 
         with pytest.raises(SystemExit) as caught:
@@ -1025,7 +1087,7 @@ def test_on_part_done_failure_halts_the_year():
         assert proc.returncode != 0
         assert "--on-part-done command exited 3" in proc.stderr
         year_dir = out / f"year={year}"
-        assert sorted(p.name for p in year_dir.iterdir()) == \
+        assert parts_in(year_dir) == \
             ["z01-15.parquet", "z16-20.parquet"]
         assert log.read_text().splitlines() == [
             str(year_dir.resolve() / "z01-15.parquet"),
@@ -1269,7 +1331,7 @@ def test_exclude_ids_writes_a_zero_row_live_when_everything_is_archived():
             proc = _build_live(out, chunks, [f"{bucket.url}/year=2024/items.parquet"])
             assert proc.returncode == 0, proc.stdout + proc.stderr
             live = out / "year=2024" / "live.parquet"
-            assert [p.name for p in live.parent.iterdir()] == ["live.parquet"]
+            assert parts_in(live.parent) == ["live.parquet"]
             assert con.execute(
                 f"SELECT count(*) FROM read_parquet('{live}')").fetchone()[0] == 0
             cols = [r[0] for r in con.execute(
@@ -1319,7 +1381,7 @@ def test_years_across_a_rollover_write_one_live_per_year_from_one_slice():
         assert sorted(p.name for p in out.iterdir()) == ["year=2026", "year=2027"]
         for year, ids in ((2026, ["D1", "D2"]), (2027, ["J1"])):
             live = out / f"year={year}" / "live.parquet"
-            assert [p.name for p in live.parent.iterdir()] == ["live.parquet"]
+            assert parts_in(live.parent) == ["live.parquet"]
             got = [r[0] for r in con.execute(
                 f"SELECT id FROM read_parquet('{live}') ORDER BY id").fetchall()]
             assert got == ids, year
@@ -1358,7 +1420,7 @@ def test_first_consolidation_builds_a_part_from_live_alone():
             capture_output=True, text=True)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         part = out / "year=2027" / "z16-20.parquet"
-        assert [p.name for p in part.parent.iterdir()] == ["z16-20.parquet"]
+        assert parts_in(part.parent) == ["z16-20.parquet"]
         rows = con.execute(
             f'SELECT "s2:mgrs_tile", _month, _hilbert '
             f"FROM read_parquet('{part}')").fetchall()
@@ -1491,7 +1553,7 @@ def test_c1_build_sorts_tile_major_and_writes_one_file():
         proc = _build_c1(out, chunks, years="2019")
         assert proc.returncode == 0, proc.stdout + proc.stderr
         year_dir = out / "year=2019"
-        assert [p.name for p in year_dir.iterdir()] == ["items.parquet"]
+        assert parts_in(year_dir) == ["items.parquet"]
         f = year_dir / "items.parquet"
         keys = con.execute(
             f"SELECT _tile, datetime FROM read_parquet('{f}')").fetchall()
@@ -1595,7 +1657,7 @@ def test_month_aligned_row_groups_never_span_a_month():
             f"SELECT _month, _tile, datetime FROM read_parquet('{f}')").fetchall()
         assert keys == sorted(keys) and len(keys) == 135_000
         # The staging file gpio wrote is gone; only the part remains.
-        assert [p.name for p in f.parent.iterdir()] == ["items.parquet"]
+        assert parts_in(f.parent) == ["items.parquet"]
 
         control = Path(td) / "uniform"
         proc = _build_c1(control, chunks, ["--row-group-mode", "uniform",
@@ -1815,8 +1877,7 @@ def test_months_builds_one_live_part_per_month():
                               live_month_name(month)])
             assert proc.returncode == 0, proc.stdout + proc.stderr
         year_dir = out / "year=2026"
-        assert sorted(p.name for p in year_dir.iterdir()) == [
-            "live-08.parquet", "live-09.parquet"]
+        assert parts_in(year_dir) == ["live-08.parquet", "live-09.parquet"]
         for month in (8, 9):
             part = year_dir / live_month_name(month)
             assert con.execute(

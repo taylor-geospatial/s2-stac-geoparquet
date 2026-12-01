@@ -53,6 +53,10 @@ from publish import (  # noqa: E402
     unedited_sentinels,
     upload_all,
 )
+# From s2_collections, not from make_parquet_index: this script runs in the
+# publish gate, which installs no duckdb, and the generator imports it at
+# module level. s2_collections is stdlib only.
+from s2_collections import INDEX_SUFFIX  # noqa: E402
 
 # The suffixes that may reach the bucket. This is an allow-list, and it names
 # what may pass rather than what may not. A staging tree grows new scratch
@@ -67,11 +71,18 @@ PUBLISHABLE_SUFFIXES = {
     ".laz",
 }
 
-# One JSON shape may pass beside the parquet: the search sidecar a part
-# publishes as <stem>.idx.json (tools/make_search_sidecar.mjs). The gate
-# admits the full double suffix, not ".json", so a stray scratch JSON
-# stays out.
-SIDECAR_SUFFIX = ".idx.json"
+# Two JSON shapes may pass beside the parquet, each named by its whole double
+# suffix rather than by ".json", so a stray scratch JSON in the staging tree
+# stays out:
+#
+#   <stem>.idx.json    the explorer's search sidecar (make_search_sidecar.mjs)
+#   <stem>.pqidx.json  the part's cng-pqidx/1.0 footer index
+#                      (make_parquet_index.py), which the year item advertises
+#
+# ".idx.json" alone would admit ".pqidx.json" as a suffix match. Both are
+# named anyway, because this is an allow-list and reading it should say what
+# is expected to be here.
+SIDECAR_SUFFIXES = (".idx.json", INDEX_SUFFIX)
 
 
 def data_root(config: dict[str, str], root: Path = ROOT) -> Path:
@@ -106,8 +117,37 @@ def is_data_publishable(rel: Path) -> bool:
     """
     return is_publishable(rel) and (
         rel.suffix.lower() in PUBLISHABLE_SUFFIXES
-        or rel.name.lower().endswith(SIDECAR_SUFFIX)
+        or rel.name.lower().endswith(SIDECAR_SUFFIXES)
     )
+
+
+def index_sibling(part: Path) -> Path:
+    """The footer index staged beside one part."""
+    return part.with_name(part.name[:-len(".parquet")] + INDEX_SUFFIX)
+
+
+def upload_waves(uploads: list[Upload]) -> tuple[list[Upload], list[Upload]]:
+    """The uploads split into (everything else, the footer indexes).
+
+    **A part and its index must not go up the other way round, and they must
+    not race.** Neither order can give a client a wrong answer: the index
+    states the part's byte length and Last-Modified, so a mismatch either way
+    sends the client to the footer rather than to offsets that have moved.
+    What differs is how long that costs. An index uploaded first is wrong for
+    as long as its multi-gigabyte part takes to follow it, which is minutes
+    to an hour. A part uploaded first leaves the old index wrong for as long
+    as a 0.5 MB JSON takes, which is not. So: parts first, indexes last.
+
+    Two waves rather than one sorted list, because ``upload_all`` runs a
+    thread pool and order within a call guarantees nothing. The second wave
+    starts only once the first has finished. The catalog metadata that
+    advertises an index is published later still, by ``tools/publish.py``,
+    which every workflow runs after this script -- so a year item never
+    names an index that is not in the bucket yet.
+    """
+    indexes = [u for u in uploads if u.local.name.endswith(INDEX_SUFFIX)]
+    first = [u for u in uploads if not u.local.name.endswith(INDEX_SUFFIX)]
+    return first, indexes
 
 
 def collect_data_uploads(
@@ -125,6 +165,13 @@ def collect_data_uploads(
     one that is not there, exits with a message rather than uploading
     nothing quietly -- the caller is a build that has just finished that
     part and is about to count it as published.
+
+    ``--only <part>.parquet`` also carries the part's ``<stem>.pqidx.json``
+    when one is staged beside it, because that caller is
+    ``s2_build.py --on-part-done`` and the part it just finished is the whole
+    of what that job will publish if it then times out. The index goes up in
+    the second wave either way (see ``upload_waves``), so naming one file
+    cannot get the order wrong.
     """
     _, prefix = split_s3_uri(config["write_prefix"])
     base = data_root(config, root)
@@ -141,6 +188,10 @@ def collect_data_uploads(
             sys.exit(f"--only {only}: not a publishable data file "
                      f"(suffixes: {', '.join(sorted(PUBLISHABLE_SUFFIXES))})")
         candidates = [target]
+        if target.name.endswith(".parquet"):
+            sibling = index_sibling(target)
+            if sibling.is_file():
+                candidates.append(sibling)
     else:
         candidates = [p for p in sorted(base.rglob("*")) if p.is_file()]
     uploads = []
@@ -236,7 +287,19 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001 - stop before any upload
         sys.exit(f"cannot build an AWS session: {exc}")
 
-    failed = upload_all(session, bucket, changed)
+    # Parts first, footer indexes second, and the second wave only once the
+    # first has finished: upload_waves() says why the order is not free.
+    # A failure in the first wave stops the run before any index goes up,
+    # which is the safe direction -- an index whose part did not upload would
+    # describe bytes nobody can read.
+    first, indexes = upload_waves(changed)
+    failed = upload_all(session, bucket, first) if first else []
+    if not failed and indexes:
+        failed = upload_all(session, bucket, indexes)
+    elif failed and indexes:
+        print(f"\n{len(indexes)} footer index(es) not uploaded: a part failed "
+              f"and an index must never land ahead of its part",
+              file=sys.stderr)
     if failed:
         print(f"\n{len(failed)} of {len(changed)} file(s) failed:",
               file=sys.stderr)

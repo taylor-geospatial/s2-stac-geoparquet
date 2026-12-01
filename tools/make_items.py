@@ -85,13 +85,40 @@ import s2_collections as cols  # noqa: E402
 from s2_build import (  # noqa: E402
     ZONE_PARTS, ZONE_PARTS_8, live_part_names,
 )
-from s2_collections import CollectionConfig  # noqa: E402
+from s2_collections import (  # noqa: E402
+    INDEX_SPEC, INDEX_SUFFIX, CollectionConfig,
+)
 from s2_schema import USER_AGENT  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_CONFIG = cols.get(cols.DEFAULT)
 PUBLIC = cols.PUBLIC
+
+# A part's published footer index (tools/make_parquet_index.py) is an asset
+# of its own on the year item, bound to the data asset it indexes by
+# `cng:indexes`. Two things make that binding necessary rather than
+# decorative. A year can publish several data assets -- the archive and up to
+# twelve monthly tails -- and they do not all have an index at the same
+# moment, so presence is a per-part fact and no key convention can stand in
+# for it. And a client that has to guess pays a 404 per part on every dataset
+# that publishes none, which is the cost the whole arrangement exists to
+# avoid: the href is already in a document it was going to fetch anyway.
+#
+# The roles and the two `cng:` fields are not registered STAC: the format is
+# a draft (cholmes/cng-map-widgets, spec-draft/parquet-sidecar.md section 8)
+# and this is the first publisher of it. Both tokens are what that section
+# asks for, and each earns its place. `index` is what a client matches on,
+# without having to know the key convention. `metadata` is what keeps an
+# older STAC client -- one that reads only the roles it already knows --
+# from classing the file as data and trying to read it as part of the table.
+INDEX_ROLES = ["index", "metadata"]
+
+
+def index_name(part_name: str) -> str:
+    """`items.pqidx.json` for `items.parquet`."""
+    return part_name[:-len(".parquet")] + INDEX_SUFFIX
+
 
 # Source Cooperative's CDN answers 403 to the default Python-urllib agent, so
 # every request here names itself. Without this a HEAD looks like a missing
@@ -367,6 +394,20 @@ def recorded_part(committed: dict | None, key: str) -> dict | None:
             "size": asset.get("file:size")}
 
 
+def recorded_index(committed: dict | None, key: str) -> bool:
+    """Did the committed item declare a footer index for this part?
+
+    The fallback for a probe that could not answer, and it reads the same way
+    the row-count fallback does: a bad minute on the network must not take a
+    published index out of the record, because doing so would stop every
+    client using it until the next successful run put it back.
+    """
+    if not committed:
+        return False
+    asset = (committed.get("assets") or {}).get(f"{key}-index")
+    return bool(asset and asset.get("cng:index_spec") == INDEX_SPEC)
+
+
 def discover(year_dir: Path, year: int, remote_baseline: bool,
              committed: dict | None = None, probe=remote_probe,
              config: CollectionConfig = DEFAULT_CONFIG) -> list[dict]:
@@ -390,6 +431,15 @@ def discover(year_dir: Path, year: int, remote_baseline: bool,
              could not answer. With nothing committed at all, stop: an item
              built from the parts that happened to answer is worse than no new
              item at all.
+
+    Each part also carries `index`: whether its `<stem>.pqidx.json` footer
+    index is there to be advertised. A staged part is asked of the staging
+    directory, a published one of one more HEAD, and a part that fell back to
+    the committed item keeps whatever that item said -- the same three
+    answers, read the same three ways. The index is derived data, so getting
+    this wrong costs a client one wasted request and a fall back to the
+    footer, never a wrong answer; but an index advertised and not there is
+    exactly the 404 this design exists to avoid, so it is worth the probe.
     """
     parts = parts_for(config)
     recorded_keys = {key for key, _, _, _ in parts
@@ -400,7 +450,8 @@ def discover(year_dir: Path, year: int, remote_baseline: bool,
         local = year_dir / name
         if local.is_file():
             found.append({**common, "source": "local", "location": str(local),
-                          "size": local.stat().st_size, "stats": None})
+                          "size": local.stat().st_size, "stats": None,
+                          "index": (year_dir / index_name(name)).is_file()})
             continue
         if not remote_baseline:
             continue
@@ -410,8 +461,13 @@ def discover(year_dir: Path, year: int, remote_baseline: bool,
         recorded = recorded_part(committed, key)
 
         if state == PRESENT:
+            index_state, _ = probe(
+                f"{config.public_base}/year={year}/{index_name(name)}")
             found.append({**common, "source": "remote", "location": url,
-                          "size": size, "stats": None})
+                          "size": size, "stats": None,
+                          "index": (index_state == PRESENT
+                                    if index_state != UNKNOWN
+                                    else recorded_index(committed, key))})
         elif state == ABSENT:
             if recorded is not None:
                 raise SystemExit(
@@ -431,7 +487,8 @@ def discover(year_dir: Path, year: int, remote_baseline: bool,
                     f"records what it holds. Refusing to write an item from "
                     f"the parts that answered.")
             found.append({**common, "source": "committed", "location": None,
-                          "size": recorded["size"], "stats": recorded})
+                          "size": recorded["size"], "stats": recorded,
+                          "index": recorded_index(committed, key)})
     return found
 
 
@@ -478,6 +535,32 @@ def build_item(con: duckdb.DuckDBPyConnection, year: int, parts: list[dict],
                if st["t0"] and st["t1"] else {}),
             "table:row_count": st["rows"],
             **({"file:size": part["size"]} if part["size"] else {}),
+        }
+        if not part.get("index"):
+            continue
+        # The part's footer index, bound to the asset above by key. No
+        # `file:size`: a client fetches this document whole, so its length
+        # tells it nothing it can act on, and a stated size that the next
+        # rebuild changed is one more thing that can be wrong. What a client
+        # does check is inside the document -- the part's byte length and
+        # Last-Modified -- which is what lets it tell a stale index from a
+        # current one.
+        assets[f"{part['key']}-index"] = {
+            "href": f"./{index_name(part['name'])}",
+            "type": "application/json",
+            "title": f"Footer index for {part['name']} ({INDEX_SPEC})",
+            "description": (
+                f"The slice of {part['name']}'s Parquet footer a client needs "
+                f"to plan a read of it: the pruned schema, each covered "
+                f"column chunk's byte range per row group, the statistics "
+                f"that decide which row groups to read, and the geometry "
+                f"column's per-row-group bounding box. Two orders of "
+                f"magnitude smaller than the footer, in one request. The "
+                f"format is a draft: cholmes/cng-map-widgets, "
+                f"spec-draft/parquet-sidecar.md."),
+            "roles": INDEX_ROLES,
+            "cng:indexes": part["key"],
+            "cng:index_spec": INDEX_SPEC,
         }
 
     return {
@@ -546,6 +629,14 @@ def restamp_descriptions(out: Path, config: CollectionConfig) -> int:
         year = path.stem
         assets = {}
         for key, asset in (item.get("assets") or {}).items():
+            # A part's footer index is not a part, so parts_for() does not
+            # describe it and neither does part_descriptions(). Its title and
+            # description are a function of the part's FILE name rather than
+            # of the asset key, and build_item writes both; there is nothing
+            # for this offline pass to restamp, so it is copied through.
+            if key.endswith("-index") and key[:-len("-index")] in texts:
+                assets[key] = asset
+                continue
             if key not in texts:
                 raise SystemExit(
                     f"{path}: asset {key!r} is not a part of "

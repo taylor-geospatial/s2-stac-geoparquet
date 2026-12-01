@@ -168,6 +168,7 @@ import pyarrow.parquet as pq
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import s2_collections as cols  # noqa: E402
 from s2_collections import CollectionConfig  # noqa: E402
+from make_parquet_index import write_index_for_part  # noqa: E402
 from s2_fetch import with_retries  # noqa: E402
 from s2_schema import USER_AGENT  # noqa: E402
 
@@ -700,6 +701,9 @@ def _sort_and_check(con, staged: Path, final: Path, year: int,
         say(f"year={year}/{name}: gpio check all passed, "
             f"{time.monotonic() - t0:,.1f}s")
         os.replace(tmp, final)
+        write_index_for_part(
+            final, config,
+            href=f"{config.public_base}/year={year}/{final.name}")
     finally:
         con.execute(f"SET memory_limit='{memory}';")
         tmp.unlink(missing_ok=True)
@@ -1022,20 +1026,28 @@ def exclude_published_ids(con, staged: Path, urls: list[str], year: int,
     return dropped
 
 
-def write_empty_part(con, staged: Path, final: Path, year: int) -> None:
+def write_empty_part(con, staged: Path, final: Path, year: int,
+                     config: CollectionConfig = DEFAULT_CONFIG) -> None:
     """A zero-row part with the schema of `staged` (a staged year, or a
     finished archive part): a plain DuckDB COPY, not the gpio
     sort/check pipeline, which has nothing to sort or check in an empty
     file. Written through the same dotfile temporary and os.replace() as
     a real part. Two callers: build_year() when --exclude-ids-from drops
     every staged row, and consolidate-month.yml's finalize job for the
-    emptied live.parquet of each year it folded."""
+    emptied live.parquet of each year it folded.
+
+    It gets no `<stem>.pqidx.json`: a file with no row groups has nothing
+    to plan a read of. The call is still made, because what it does here is
+    remove any index already staged at that name -- a part that is rewritten
+    empty must not leave an index of its former self behind for the upload
+    to publish over the new bytes."""
     tmp = final.with_name(f".{final.stem}.tmp.parquet")
     con.execute(f"""
         COPY (SELECT * FROM read_parquet('{staged}') LIMIT 0)
         TO '{tmp}' (FORMAT PARQUET, COMPRESSION zstd)
     """)
     os.replace(tmp, final)
+    write_index_for_part(final, config)
     say(f"year={year}/{final.name}: wrote it with zero rows "
         f"(schema of {staged.name})")
 
@@ -1152,7 +1164,7 @@ def build_year(con, files: list[str], year: int, outdir: Path,
                 # not a failed build.
                 say(f"year={year}/{name}: every staged row is already in "
                     f"the published archive")
-                write_empty_part(con, staged, final, year)
+                write_empty_part(con, staged, final, year, config)
                 if on_part_done:
                     run_part_hook(on_part_done, final, year)
                 return 0, 0, 1
